@@ -1,0 +1,57 @@
+# Git
+.git
+.gitignore
+
+# Python virtual environment
+.venv
+venv/
+env/
+ENV/
+__pypackages__/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+*.egg
+wheels/
+pip-wheel-metadata/
+
+# Test and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+nosetests.xml
+coverage.xml
+
+# IDE and editor specific
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Secrets / Environment files (should be handled via runtime env vars or volumes)
+# .env # Now allowing .env to be copied
+*.env.*
+poc_steam_proxy/steam_secrets.json
+# api_keys.json will be mounted as a volume, so it shouldn't be copied.
+# If it's in a different location than poc_steam_proxy, adjust accordingly.
+poc_steam_proxy/api_keys.json
+
+# Other
+dprint.json
+uv.lock # Copied separately in Dockerfile, not needed in context root for other COPY operations
+Dockerfile
+.dockerignore

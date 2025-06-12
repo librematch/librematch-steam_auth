@@ -4,7 +4,7 @@ import asyncio
 
 
 def main():
-    from __init__ import run
+    from . import run
 
     try:
         asyncio.run(run())

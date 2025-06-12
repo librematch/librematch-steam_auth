@@ -106,8 +106,19 @@ class RelicLinkProxy:
                 app_ticket_status = "Valid" if self.app_ticket is not None else "Missing"
                 session_status = "Valid" if self.relic_session is not None else "Missing"
                 
+                # Check if Steam is disconnected and attempt reconnection
+                steam_status = "Connected" if self.steam and self.steam.user else "Disconnected"
+                
+                if not self.steam or not self.steam.user:
+                    print(f"[{current_time}] Steam disconnected - attempting reconnection...")
+                    try:
+                        await self.steam_login()
+                        steam_status = "Reconnected"
+                    except Exception as e:
+                        steam_status = f"Reconnection failed: {str(e)[:50]}"
+                
                 # Print a simple status line
-                print(f"[{current_time}] Proxy running - App ticket: {app_ticket_status}, Session: {session_status}")
+                print(f"[{current_time}] Proxy running - Steam: {steam_status}, App ticket: {app_ticket_status}, Session: {session_status}")
                 
             except asyncio.CancelledError:
                 return
