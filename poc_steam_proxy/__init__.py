@@ -26,6 +26,9 @@ import datetime  # noqa
 # GAME IDs
 APPID = (813780, "age2")
 
+# a relic session is renewed every 200s; past this age we treat it as dead
+SESSION_MAX_AGE = 300
+
 load_dotenv()
 
 def get_package_dir():
@@ -78,6 +81,9 @@ class RelicLinkProxy:
         self.relic_session = None
         self.http = ClientSession(host)
 
+        # last time we had a valid relic session (or startup), see update_token()
+        self.last_healthy = time.time()
+
     async def steam_login(self):
         self.steam = SteamClient()
 
@@ -91,6 +97,32 @@ class RelicLinkProxy:
             sys.exit(1)
 
         self.logger.info(f"Logged on as: {self.steam.user.name}")
+
+    async def ensure_steam(self):
+        # Steam drops the CM connection every now and then. SteamClient does not
+        # log back in by itself, so without this the ticket can't be renewed,
+        # the relic session expires and every forwarded request gets a 401.
+        if self.steam is not None and self.steam.logged_on and self.steam.user is not None:
+            return
+
+        self.logger.warning("[Steam] Not logged on, logging in again")
+        if self.steam is not None and self.steam.relogin_available:
+            result = self.steam.relogin()
+        else:
+            self.steam = SteamClient()
+            result = self.steam.login(
+                username=self.steam_account_name,
+                password=self.steam_password,
+            )
+
+        if not self.steam.logged_on or self.steam.user is None:
+            self.logger.warning(f"[Steam] Login failed: {getattr(result, 'name', result)}")
+            raise TicketError()
+
+        # force a fresh ticket and relic session for the new steam session
+        self.app_ticket = None
+        self.relic_session = None
+        self.logger.warning(f"[Steam] Logged on again as: {self.steam.user.name}")
 
     def _setup_logging(self) -> logging.Logger:
         logger = logging.getLogger("RelicLinkProxy")
@@ -123,7 +155,7 @@ class RelicLinkProxy:
                     )
                     self.logger.info("[Relic Login] Refreshed app ticket")
             except AttributeError as exc:
-                self.logger.info("[Relic Login] Could not get encrypted app ticket from steam")
+                self.logger.warning("[Relic Login] Could not get encrypted app ticket from steam")
                 raise TicketError() from exc
 
     async def relic_login(self):
@@ -133,7 +165,7 @@ class RelicLinkProxy:
             or time.time() > self.relic_session.last_update + 200
         ):
             try:
-                if self.app_ticket is not None and self.steam is not None and self.steam.steam_id is not None and self.steam.user.name is not None:
+                if self.app_ticket is not None and self.steam is not None and self.steam.steam_id is not None and self.steam.user is not None and self.steam.user.name is not None:
                     login_request = await self.http.post(
                         "/game/login/platformlogin",
                         data={
@@ -167,21 +199,22 @@ class RelicLinkProxy:
                         data = await login_request.json()
                         self.relic_session = RelicLinkSession(data[1])
                     else:
-                        self.logger.info("[Relic Login] Relic login failed")
+                        self.logger.warning(f"[Relic Login] Relic login failed: {content[:200]}")
                         raise LoginError()
                 else:
-                    self.logger.info("[Relic Login] Steam not logged in")
+                    self.logger.warning("[Relic Login] Steam not logged in")
                     raise LoginError(
                         "Some required data is missing. Steam not logged in."
                     )
 
             except (aiohttp.client_exceptions.ClientError, IndexError) as exc:
-                self.logger.info("[Relic Login] Relic login failed")
+                self.logger.warning(f"[Relic Login] Relic login failed: {exc!r}")
                 raise LoginError() from exc
 
     async def update_token(self):
         while True:
             try:
+                await self.ensure_steam()
                 await self.get_encoded_ticket()
                 await self.relic_login()
                 await asyncio.sleep(10)
@@ -191,6 +224,19 @@ class RelicLinkProxy:
             except asyncio.CancelledError:
                 # Break from loop if we get cancelled
                 return
+            except Exception:
+                # Anything else used to kill this task silently while the web
+                # server kept answering with a dead session.
+                self.logger.exception("[Token] Unexpected error refreshing session")
+                await asyncio.sleep(5)
+
+            if self.relic_session is not None and time.time() < self.relic_session.last_update + SESSION_MAX_AGE:
+                self.last_healthy = time.time()
+            elif time.time() > self.last_healthy + 900:
+                # 15 min without a valid session and we couldn't recover in
+                # process: exit so docker (restart: unless-stopped) starts clean.
+                self.logger.error("[Token] No valid relic session for 15 min, exiting for a clean restart")
+                os._exit(1)
 
     async def dot(self, _):
         data = {}
@@ -223,6 +269,11 @@ class RelicLinkProxy:
         api_key = request.headers.get("api_key")
         if api_key not in self.api_keys:
             return web.Response(text="Missing or wrong api key", status=403)
+
+        if self.relic_session is None or time.time() > self.relic_session.last_update + SESSION_MAX_AGE:
+            # don't forward with an expired session: relic answers 200 + an
+            # HTML 401 page and clients can't tell it apart from real data
+            return web.json_response({"error": "no valid relic session"}, status=503)
 
         endpoint = request.match_info.get("endpoint")
         self.logger.info(f"{request.method} {endpoint}")
