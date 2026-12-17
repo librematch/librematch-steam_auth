@@ -10,6 +10,10 @@ import logging
 asyncio.set_event_loop_policy(asyncio_gevent.EventLoopPolicy())
 
 from steam.client import SteamClient  # noqa
+from steam.core.cm import CMClient  # noqa
+from steam.core.connection import WebSocketConnection  # noqa
+from gevent.event import Event  # noqa
+from wsproto import ConnectionType, WSConnection  # noqa
 
 import aiohttp.client_exceptions  # noqa
 from aiohttp import ClientSession, web  # noqa
@@ -30,6 +34,28 @@ APPID = (813780, "age2")
 SESSION_MAX_AGE = 300
 
 load_dotenv()
+
+
+# Steam refuses logins over TCP since 2026-12-15 (ServiceUnavailable or
+# TryAnotherCM, anonymous logins too), so connect over WebSocket.
+# steam-rv 1.5.3 needs two workarounds for that: disconnect() can wait forever
+# for the closing reply, and a closed WebSocket state is reused on reconnect.
+class _BoundedEvent(Event):
+    def wait(self, timeout=3):
+        return super().wait(timeout)
+
+
+_ws_new_socket = WebSocketConnection._new_socket
+
+
+def _fresh_ws_socket(self):
+    self.ws = WSConnection(ConnectionType.CLIENT)
+    self.event_wsdisconnected = _BoundedEvent()
+    _ws_new_socket(self)
+
+
+WebSocketConnection._new_socket = _fresh_ws_socket
+
 
 def get_package_dir():
     try:
@@ -85,7 +111,7 @@ class RelicLinkProxy:
         self.last_healthy = time.time()
 
     async def steam_login(self):
-        self.steam = SteamClient()
+        self.steam = SteamClient(protocol=CMClient.PROTOCOL_WEBSOCKET)
 
         result = self.steam.login(
             username=self.steam_account_name,
@@ -109,7 +135,7 @@ class RelicLinkProxy:
         if self.steam is not None and self.steam.relogin_available:
             result = self.steam.relogin()
         else:
-            self.steam = SteamClient()
+            self.steam = SteamClient(protocol=CMClient.PROTOCOL_WEBSOCKET)
             result = self.steam.login(
                 username=self.steam_account_name,
                 password=self.steam_password,
